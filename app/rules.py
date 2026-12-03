@@ -13,12 +13,9 @@ BUILTIN_METRICS = ["良率", "NG数"]
 CHECK_METRICS = ["计数平衡", "相机一致性", "缺陷勾稽"]
 
 
+# 返回规则指标的 (代表值, min, max)；批次没有该指标数据时返回 None。
+# 良率和 NG 数是标量；测量指标返回最小值和最大值供阈值判断使用。
 def get_metric_value(rule, batch):
-    """返回规则指标的 (代表值, min, max)；None 表示该批次无此数据。
-
-    内置指标（良率/NG数）为标量，min=max=值；
-    测量指标返回该批次的最小值/最大值（below 看 min，above 看 max）。
-    """
     m = rule["metric"]
     if m == "良率":
         if not batch["total"]:
@@ -36,13 +33,9 @@ def get_metric_value(rule, batch):
     return (ms["min_v"], ms["min_v"], ms["max_v"])
 
 
+# 执行一致性校验；差值超过容差时返回差值和说明，否则返回 None。
+# 检查项包括每相机计数平衡、同批次相机计数一致及缺陷明细勾稽。
 def _run_check(rule, batch):
-    """执行一致性校验。返回 (差值, 消息)；差值 <= 容差 视为通过(返回 None)。
-
-    - 计数平衡:  每批次每相机 良品数+不良数+异常数 应等于 生产总数
-    - 相机一致性: 同批次各相机(文件)的生产总数应一致
-    - 缺陷勾稽:  缺陷明细统计的不良片数 应等于 判定结果的不良数
-    """
     tolerance = rule["threshold"] or 0
     check = rule["metric"]
 
@@ -90,6 +83,7 @@ def _run_check(rule, batch):
     return None
 
 
+# 判断指标范围是否越过阈值；区间边界本身视为合格。
 def _hit(rule, mn, mx):
     d = rule["direction"]
     t = rule["threshold"]
@@ -102,14 +96,14 @@ def _hit(rule, mn, mx):
     return (t is not None and mn < t) or (high is not None and mx > high)
 
 
+# 从报表相对路径中提取相机名称，供一致性告警展示。
 def _camera_name(rel_path):
-    """从相对路径提取相机标识，如 '...\\DefectData\\Camera1.xlsx' -> 'Camera1'"""
     import os
     return os.path.splitext(os.path.basename(rel_path))[0]
 
 
+# 根据规则类型和指标范围生成告警消息。
 def _fmt(rule, mn, mx):
-    """生成告警消息文本"""
     m = rule["metric"]
     d = rule["direction"]
     t = rule["threshold"]
@@ -134,8 +128,8 @@ def _fmt(rule, mn, mx):
     return f"{m} 超出区间 [{t:g}, {high:g}]（min={mn:.4g}, max={mx:.4g}）"
 
 
+# 对指定批次执行适用的启用规则，并新增、更新或解除对应告警。
 def evaluate_batch(batch_id):
-    """对指定批次跑全部启用的匹配规则，upsert/解除告警。"""
     batch = db.query_one("SELECT * FROM batches WHERE id=?", (batch_id,))
     if not batch:
         return
@@ -188,8 +182,8 @@ def evaluate_batch(batch_id):
                        (batch_id, rule["id"]))
 
 
+# 汇总规则编辑器可选指标：内置指标、一致性检查项和已采集测量指标。
 def available_metrics():
-    """规则编辑界面的指标下拉：内置指标 + 一致性校验类型 + 库中已出现的测量指标"""
     rows = db.query(
         "SELECT DISTINCT metric_name FROM measure_stats ORDER BY metric_name")
     return BUILTIN_METRICS + CHECK_METRICS + [r["metric_name"] for r in rows]

@@ -14,11 +14,8 @@ import os
 from openpyxl import load_workbook
 
 
+# 从机台目录下的相对路径识别检测项目、批次名和报表类型。
 def split_rel_path(machine_name, rel_path):
-    """把相对路径切成 (检测项目, 批次名, 文件类型)。
-
-    rel_path 例: "H5QJGA011_POCO10-4_000 -SW/xxx_GD0820B004-L_1C/DefectData/Camera1.xlsx"
-    """
     parts = rel_path.replace("/", os.sep).split(os.sep)
     if len(parts) < 4:
         return None
@@ -42,8 +39,8 @@ def split_rel_path(machine_name, rel_path):
     return category, batch_name, kind
 
 
+# 将报表单元格转换为浮点数；空值或非数值内容返回 None。
 def _to_float(v):
-    """报表中数值以字符串存储，安全转 float"""
     if v is None:
         return None
     try:
@@ -52,15 +49,8 @@ def _to_float(v):
         return None
 
 
+# 解析缺陷明细，统计 OK、NG、异常数量，并收集记录和 NG 缺陷信息。
 def parse_defect_file(path, max_defects=50):
-    """解析缺陷明细文件。
-
-    判定结果三分：OK=良品 / NG=不良 / 其他值(如"异常")=异常。
-    返回 dict:
-      ok/ng/other/total: 计数
-      rows: [(record_id, time, result)]  全部行
-      defects: [(record_id, time, defects)]  仅 NG 行的缺陷明细
-    """
     wb = load_workbook(path, read_only=True, data_only=True)
     ws = wb[wb.sheetnames[0]]
     it = ws.iter_rows(values_only=True)
@@ -110,23 +100,15 @@ def parse_defect_file(path, max_defects=50):
     return result
 
 
+# 解析普通测量报表，返回各数值指标对应的测量值列表。
 def parse_measure_file(path):
-    """解析测量明细文件（Camera*.xlsx）。
-
-    返回 {metric_name: [float,...]}，跳过 ID/时间等非数值列。
-    部分文件没有表头行（第一行直接是数据），此时用 "文件名.列N" 命名指标。
-    """
     stem = os.path.splitext(os.path.basename(path))[0]
     return _parse_numeric_sheet(path, col_prefix=stem)
 
 
+# 解析 3D 上、下工作表中的测量值，并以工作表名前缀区分指标。
+# “最终结果数据”工作表由 parse_3d_verdict_file 单独处理。
 def parse_3d_file(path):
-    """解析 3D 测量文件。
-
-    实际结构：'3D上'/'3D下' 两个 sheet 存各项目测量值（VIN/GND/SW/PIN 最大值/中值），
-    '最终结果数据' 是 3D 判定结果（序号+OK/NG），同样纳入 OK/NG 统计。
-    返回 {metric_name: [float,...]}，指标名带 sheet 前缀区分上下，如 '3D上.VIN最大值'。
-    """
     wb = load_workbook(path, read_only=True, data_only=True)
     sheet_names = wb.sheetnames
     wb.close()
@@ -140,8 +122,8 @@ def parse_3d_file(path):
     return stats
 
 
+# 解析 3D 报表“最终结果数据”工作表，返回 OK 数、NG 数和总数。
 def parse_3d_verdict_file(path):
-    """解析 3D '最终结果数据' sheet 的判定结果，返回 (ok, ng, total)。"""
     wb = load_workbook(path, read_only=True, data_only=True)
     ws = wb["最终结果数据"] if "最终结果数据" in wb.sheetnames else None
     ok = ng = 0
@@ -164,8 +146,8 @@ def parse_3d_verdict_file(path):
     return ok, ng, ok + ng
 
 
+# 根据首列 ID 和次列时间格式判断首行是否为数据而非表头。
 def _looks_like_data_row(cells):
-    """判断一行是否是数据行（而非表头）：第一列纯数字ID、第二列为时间样式"""
     if len(cells) < 2:
         return False
     a, b = cells[0], cells[1]
@@ -174,6 +156,7 @@ def _looks_like_data_row(cells):
     return isinstance(b, str) and len(b) >= 16 and b[4] == "-" and b[10] == " " and ":" in b
 
 
+# 聚合工作表中的数值列；无表头时按列号生成指标名称。
 def _parse_numeric_sheet(path, sheet_name=None, col_prefix=None):
     wb = load_workbook(path, read_only=True, data_only=True)
     ws = wb[sheet_name] if sheet_name else wb[wb.sheetnames[0]]

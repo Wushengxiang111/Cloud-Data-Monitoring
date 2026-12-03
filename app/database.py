@@ -12,8 +12,8 @@ import threading
 from datetime import datetime
 
 
+# 根据运行方式确定项目目录：源码运行时取项目根目录，打包运行时取 exe 所在目录。
 def _base_dir():
-    """项目根目录：源码运行=项目文件夹；PyInstaller 打包=exe 所在目录"""
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -125,6 +125,7 @@ CREATE INDEX IF NOT EXISTS idx_alerts_active ON alerts(active, machine_id);
 """
 
 
+# 生成数据库记录使用的本地时间字符串。
 def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -138,6 +139,7 @@ _local = threading.local()
 _lock = threading.RLock()
 
 
+# 创建 SQLite 连接，并设置 WAL、忙等待时间和行字典访问方式。
 def _new_conn():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -147,8 +149,8 @@ def _new_conn():
     return conn
 
 
+# 获取写连接；首次创建时会建库、创建表并执行结构迁移。
 def _get_write_conn():
-    """写连接（首个创建时负责建库/迁移）"""
     global _write_conn
     if _write_conn is None:
         os.makedirs(DATA_DIR, exist_ok=True)
@@ -159,16 +161,16 @@ def _get_write_conn():
     return _write_conn
 
 
+# 获取当前线程专用的读连接，避免多个线程共用同一个读连接。
 def _get_read_conn():
-    """线程局部读连接：WAL 快照读，无需加锁"""
     conn = getattr(_local, "conn", None)
     if conn is None:
         conn = _local.conn = _new_conn()
     return conn
 
 
+# 兼容旧调用方的入口，确保数据库初始化后返回写连接。
 def get_conn():
-    """兼容入口：确保库已初始化，返回写连接"""
     return _get_write_conn()
 
 
@@ -184,6 +186,7 @@ _MIGRATIONS = [
 ]
 
 
+# 为旧数据库补充缺失的列；已存在的列会跳过，不会重复迁移。
 def _migrate(conn):
     for _table, column, ddl in _MIGRATIONS:
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info({_table})")]
@@ -191,8 +194,8 @@ def _migrate(conn):
             conn.execute(ddl)
 
 
+# 在线程锁保护下执行单条写操作并提交，返回新记录的 ID。
 def execute(sql, params=()):
-    """线程安全执行写操作，返回 lastrowid"""
     with _lock:
         conn = _get_write_conn()
         cur = conn.execute(sql, params)
@@ -200,29 +203,32 @@ def execute(sql, params=()):
         return cur.lastrowid
 
 
+# 在线程锁保护下批量写入多条记录，并在同一个事务中提交。
 def execute_many(sql, seq):
-    """线程安全批量执行写操作（单事务，避免逐行提交）"""
     with _lock:
         conn = _get_write_conn()
         conn.executemany(sql, seq)
         conn.commit()
 
 
+# 使用当前线程的读连接执行查询，并将结果转换为字典列表。
 def query(sql, params=()):
-    """线程安全查询：走线程局部读连接，WAL 快照读不阻塞写、也不被写阻塞"""
     _get_write_conn()  # 幂等确保库已初始化
     conn = _get_read_conn()
     rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
 
+# 执行查询并返回第一条记录；没有匹配结果时返回 None。
 def query_one(sql, params=()):
     rows = query(sql, params)
     return rows[0] if rows else None
 
 
+# 将 config.json 中的默认机台写入数据库。
+# 相对路径会转换为相对于程序目录的路径；已存在的机台不会被覆盖，
+# 以保留用户在数据库中修改过的配置。
 def init_default_machines():
-    """从 config.json 读取默认机台（仅首次插入，不覆盖已改动的路径）"""
     if not os.path.exists(CONFIG_PATH):
         return
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -257,6 +263,7 @@ DEFAULT_RULES = [
 ]
 
 
+# 仅在规则表为空时写入内置规则，避免覆盖用户已配置的规则。
 def init_default_rules():
     cnt = query_one("SELECT COUNT(*) AS c FROM rules")["c"]
     if cnt == 0:

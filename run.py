@@ -9,9 +9,11 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# 从程序目录加载运行配置。
 with open(os.path.join(BASE_DIR, "config.json"), "r", encoding="utf-8") as f:
     CFG = json.load(f)
 
+# 仅在直接运行启动脚本时启动 Web 服务并自动打开浏览器。
 if __name__ == "__main__":
     os.chdir(BASE_DIR)
     if not getattr(sys, "frozen", False):

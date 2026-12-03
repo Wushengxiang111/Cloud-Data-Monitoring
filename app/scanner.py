@@ -23,11 +23,9 @@ from . import rules
 STABLE_ASSUME_SEC = 600
 
 
+# 根据机台设置计算文件修改时间下限；未设置时间范围时返回 None。
+# since_days 按自然日计算，并包含今天。
 def since_cutoff(machine):
-    """机台采集时间范围的 mtime 下限；None = 不限制。
-
-    since_days 为自然日语义：1=今天0点起，2=昨天0点起，7=近一周(含今天)。
-    """
     days = machine.get("since_days")
     if not days or days <= 0:
         return None
@@ -37,15 +35,18 @@ def since_cutoff(machine):
 
 class MachineScanner(threading.Thread):
     def __init__(self, machine, interval):
+        # 初始化单机台扫描线程，并将轮询间隔限制为至少 10 秒。
         super().__init__(daemon=True, name=f"scanner-{machine['name']}")
         self.machine = machine
         self.interval = max(10, int(interval))
         self.stop_event = threading.Event()
 
     def stop(self):
+        # 通知扫描循环在当前等待或扫描结束后退出。
         self.stop_event.set()
 
     def run(self):
+        # 按间隔重复扫描；异常时记录离线状态，并在后续周期继续重试。
         while not self.stop_event.is_set():
             try:
                 self.scan_once()
@@ -57,6 +58,7 @@ class MachineScanner(threading.Thread):
 
     # ---------------- 扫描主流程 ----------------
 
+    # 扫描目录并对文件状态做增量比较，解析稳定文件并更新批次数据。
     def scan_once(self):
         root = self.machine["path"]
         if not os.path.isdir(root):
@@ -140,9 +142,8 @@ class MachineScanner(threading.Thread):
         for rel, full in stable_rels:
             self._process_stable(rel, full)
 
+    # 清理指定批次的统计、明细和告警，并将其文件恢复为待解析状态。
     def _reset_batch(self, category, batch_name):
-        """批次数据整体重算：清空聚合/明细/告警，文件回 stable。
-        返回重置后的 [(rel, full)] 供本轮继续解析。"""
         batch = db.query_one(
             "SELECT id FROM batches WHERE machine_id=? AND category=? AND batch_name=?",
             (self.machine["id"], category, batch_name))
@@ -162,6 +163,7 @@ class MachineScanner(threading.Thread):
 
     # ---------------- 解析入库 ----------------
 
+    # 解析一个稳定文件并更新批次；网络共享文件先复制到本地再读取。
     def _process_stable(self, rel, full):
         row = db.query_one(
             "SELECT * FROM files WHERE machine_id=? AND rel_path=?",
@@ -223,6 +225,7 @@ class MachineScanner(threading.Thread):
             import sys
             print("[rules] evaluate_batch error:", traceback.format_exc(), file=sys.stderr)
 
+    # 查找对应批次；若不存在则创建，并返回批次 ID。
     def _ensure_batch(self, category, batch_name):
         row = db.query_one(
             "SELECT id FROM batches WHERE machine_id=? AND category=? AND batch_name=?",
@@ -234,6 +237,7 @@ class MachineScanner(threading.Thread):
             " VALUES(?,?,?,?)",
             (self.machine["id"], category, batch_name, db.now_str()))
 
+    # 汇总缺陷报表计数、时间范围及 NG 缺陷明细到数据库。
     def _ingest_defect(self, batch_id, full, rel):
         d = parser.parse_defect_file(full)
         times = [t for _, t, _ in d["rows"] if t]
@@ -259,6 +263,7 @@ class MachineScanner(threading.Thread):
                 [(batch_id, rid, t, json.dumps(defects, ensure_ascii=False))
                  for rid, t, defects in d["defects"]])
 
+    # 将测量值合并到批次统计，更新样本数、总和、最小值和最大值。
     def _ingest_measure(self, batch_id, stats):
         # 一次读出该批次现有统计，内存合并后全部批量写回（避免逐指标事务）
         existing = {r["metric_name"]: r for r in db.query(
@@ -293,8 +298,8 @@ _threads = {}
 _threads_lock = threading.Lock()
 
 
+# 为所有已启用且尚未运行的机台启动扫描线程。
 def start_scanners(interval):
-    """为所有启用的机台各启动一个扫描线程（已启动的跳过）"""
     for m in db.query("SELECT * FROM machines WHERE enabled=1"):
         with _threads_lock:
             if m["id"] not in _threads:
@@ -303,8 +308,8 @@ def start_scanners(interval):
                 t.start()
 
 
+# 启动指定机台的扫描线程；不存在或已停用的机台不启动。
 def start_machine(machine_id, interval):
-    """新增/启动机台时立即接入扫描"""
     m = db.query_one("SELECT * FROM machines WHERE id=?", (machine_id,))
     if not m or not m["enabled"]:
         return
@@ -315,8 +320,8 @@ def start_machine(machine_id, interval):
             t.start()
 
 
+# 机台配置变更后停止旧线程并按最新配置重新启动扫描。
 def restart_machine(machine_id, interval):
-    """机台信息（路径等）变更后重启其扫描线程，立即生效"""
     with _threads_lock:
         t = _threads.pop(machine_id, None)
         if t:

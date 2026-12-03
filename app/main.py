@@ -18,15 +18,15 @@ from . import rules
 from . import scanner
 
 
+# 根据运行方式确定项目目录：源码运行时取项目根目录，打包运行时取 exe 所在目录。
 def _base_dir():
-    """项目根目录：源码运行=项目文件夹；PyInstaller 打包=exe 所在目录"""
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# 根据运行方式定位前端静态资源目录。
 def _static_dir():
-    """前端页面目录：源码运行=app/static；打包后=解包资源内 app/static"""
     if getattr(sys, "frozen", False):
         return os.path.join(sys._MEIPASS, "app", "static")
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -36,8 +36,8 @@ VALID_DIRECTIONS = ("below", "above", "range", "check")
 CHECK_METRICS = ("计数平衡", "相机一致性", "缺陷勾稽")
 
 
+# 校验规则判定类型、严重级别、指标和阈值；非法参数返回 HTTP 400。
 def _validate_rule(body):
-    """规则参数公共校验"""
     if body.direction not in VALID_DIRECTIONS:
         raise HTTPException(400, "direction 必须是 below/above/range/check")
     if body.level not in ("info", "warning", "critical"):
@@ -62,6 +62,7 @@ SCAN_INTERVAL = CFG.get("scan_interval", 60)
 
 
 @asynccontextmanager
+# 应用启动时初始化默认配置并启动采集线程。
 async def lifespan(_app):
     db.init_default_machines()
     db.init_default_rules()
@@ -75,6 +76,7 @@ STATIC_DIR = _static_dir()
 
 
 @app.get("/")
+# 返回监控网页的单页应用入口。
 def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
@@ -82,11 +84,13 @@ def index():
 # ---------------- 机台 ----------------
 
 class MachineIn(BaseModel):
+    """新增机台所需的名称和报表根目录。"""
     name: str
     path: str
 
 
 class MachineEdit(BaseModel):
+    """机台可修改字段；未提供的字段保持原值。"""
     name: str | None = None
     path: str | None = None
     enabled: bool | None = None
@@ -95,6 +99,7 @@ class MachineEdit(BaseModel):
 
 
 @app.get("/api/machines")
+# 列出机台配置、在线状态和各机台活动告警数量。
 def list_machines():
     rows = db.query("""
         SELECT m.*,
@@ -107,6 +112,7 @@ def list_machines():
 
 
 @app.post("/api/machines")
+# 登记新机台并立即启动扫描；暂不可达的目录会保留并持续重试。
 def add_machine(body: MachineIn):
     if not body.name.strip() or not body.path.strip():
         raise HTTPException(400, "机台名称与路径不能为空")
@@ -124,12 +130,9 @@ def add_machine(body: MachineIn):
 
 
 @app.put("/api/machines/{mid}")
+# 修改机台名称、路径、启停状态或采集时间范围，并按需重启扫描。
+# 缩小时间范围时会清理范围外的历史数据。
 def edit_machine(mid: int, body: MachineEdit):
-    """修改机台（名称/路径/启停/采集时间范围），变更后扫描线程立即重启。
-
-    路径不校验存在性：允许先登记，网络恢复后自动上线扫描。
-    缩小时间范围时：清理该机台范围外的旧数据（批次/明细/告警），界面立即只显示范围内数据。
-    """
     m = db.query_one("SELECT * FROM machines WHERE id=?", (mid,))
     if not m:
         raise HTTPException(404, "机台不存在")
@@ -167,12 +170,9 @@ def edit_machine(mid: int, body: MachineEdit):
     return {"ok": True}
 
 
+# 删除机台采集时间范围外的数据及文件登记。
+# 仅当批次最新文件也在范围外时才删除整个批次，避免留下悬空引用。
 def _drop_out_of_range(machine_id, since_days):
-    """删除该机台范围外数据，并移除文件登记。
-
-    批次按其最新文件(mtime)判断：最新文件也在范围外的批次才整体删除，
-    避免误删含新文件的批次造成悬空引用。
-    """
     import time as _time
     cutoff = None
     if since_days:
@@ -195,6 +195,7 @@ def _drop_out_of_range(machine_id, since_days):
 # ---------------- 批次与数据 ----------------
 
 @app.get("/api/batches")
+# 列出批次，可选按机台筛选，并附加良率和活动告警级别。
 def list_batches(machine_id: int | None = None):
     sql = """
         SELECT b.*, m.name AS machine_name,
@@ -213,6 +214,7 @@ def list_batches(machine_id: int | None = None):
 
 
 @app.get("/api/batches/{batch_id}")
+# 返回批次汇总、测量统计、活动告警和最多 500 条 NG 明细。
 def batch_detail(batch_id: int):
     batch = db.query_one("""
         SELECT b.*, m.name AS machine_name FROM batches b
@@ -236,6 +238,7 @@ def batch_detail(batch_id: int):
 # ---------------- 告警 ----------------
 
 @app.get("/api/alerts")
+# 查询最近告警，可按机台筛选或只返回活动告警，最多 500 条。
 def list_alerts(machine_id: int | None = None, active_only: bool = False):
     sql = """SELECT a.*, m.name AS machine_name, b.category, b.batch_name, r.name AS rule_name
              FROM alerts a JOIN machines m ON m.id=a.machine_id
@@ -261,8 +264,8 @@ _rejudge_epoch = 0            # 每次触发 +1，旧线程发现变化自动让
 _rejudge_state = {"running": False, "done": 0, "total": 0}
 
 
+# 根据规则的适用范围和指标数据，筛出需要重新判定的批次 ID。
 def _affected_batch_ids(rule):
-    """筛出该规则可能产生判定变化的批次 id 列表（SQL 集合筛选，不做逐批查询）"""
     sql = "SELECT b.id FROM batches b WHERE 1=1"
     params = []
     if rule["machine_id"]:
@@ -284,8 +287,8 @@ def _affected_batch_ids(rule):
     return [r["id"] for r in db.query(sql, params)]
 
 
+# 为受影响批次启动后台重判任务；新任务会让旧任务自动退出。
 def _rejudge_async(rule):
-    """后台重判受影响批次。连续多次改动时旧线程自动让位（epoch 机制）。"""
     global _rejudge_epoch
     _rejudge_epoch += 1
     epoch = _rejudge_epoch
@@ -293,6 +296,7 @@ def _rejudge_async(rule):
     threading.Thread(target=_rejudge_worker, args=(ids, epoch), daemon=True).start()
 
 
+# 逐批执行规则重判并更新进度；检测到更新任务时提前退出。
 def _rejudge_worker(ids, epoch):
     _rejudge_state.update(running=True, done=0, total=len(ids))
     try:
@@ -309,9 +313,10 @@ def _rejudge_worker(ids, epoch):
 # ---------------- 规则 ----------------
 
 class RuleIn(BaseModel):
+    """规则配置：指标、判定方式、阈值、适用范围、级别和启用状态。"""
     name: str
     metric: str
-    direction: str  # below / above / range
+    direction: str  # below / above / range / check
     threshold: float | None = None
     threshold_high: float | None = None
     machine_id: int | None = None
@@ -321,6 +326,7 @@ class RuleIn(BaseModel):
 
 
 @app.get("/api/rules")
+# 列出所有规则，并补充适用机台名称。
 def list_rules():
     rows = db.query("""SELECT r.*, m.name AS machine_name FROM rules r
                        LEFT JOIN machines m ON m.id=r.machine_id ORDER BY r.id""")
@@ -330,11 +336,13 @@ def list_rules():
 
 
 @app.get("/api/metrics")
+# 返回内置规则指标及数据库中已采集到的测量指标。
 def list_metrics():
     return rules.available_metrics()
 
 
 @app.post("/api/rules")
+# 创建规则；启用的新规则会在后台重判可能受影响的历史批次。
 def add_rule(body: RuleIn):
     _validate_rule(body)
     rid = db.execute(
@@ -349,6 +357,7 @@ def add_rule(body: RuleIn):
 
 
 @app.put("/api/rules/{rid}")
+# 更新规则；启用时后台重判，停用时解除该规则对应的活动告警。
 def update_rule(rid: int, body: RuleIn):
     row = db.query_one("SELECT * FROM rules WHERE id=?", (rid,))
     if not row:
@@ -369,6 +378,7 @@ def update_rule(rid: int, body: RuleIn):
 
 
 @app.delete("/api/rules/{rid}")
+# 删除规则及其告警记录，不重判其他规则。
 def delete_rule(rid: int):
     # 删除规则：其告警一并删除，其他规则的判定不受影响，无需重判
     db.execute("DELETE FROM alerts WHERE rule_id=?", (rid,))
@@ -377,5 +387,6 @@ def delete_rule(rid: int):
 
 
 @app.get("/api/rejudge-status")
+# 返回后台历史批次重判任务的运行状态和完成进度。
 def rejudge_status():
     return _rejudge_state
