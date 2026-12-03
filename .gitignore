@@ -1,0 +1,29 @@
+# 样本业务数据（体积大，不入库）
+10-4报表/
+/共享文件夹权限控制_测试报告及方案讨论_刘华盛.dotx
+
+# 运行时数据
+data/
+*.db
+*.sqlite3
+
+# 本地机台路径等环境配置（提交 config.example.json 模板）
+/config.json
+
+# PyInstaller 打包产物
+build/
+dist/
+云端数据监控打包/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE / 系统
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
